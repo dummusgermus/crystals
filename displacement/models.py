@@ -133,8 +133,14 @@ class PaiNNDisplacement(nn.Module):
 
     def __init__(self, in_dim: int, edge_dim: int, hidden: int = 128, num_layers: int = 4,
                  force_init: bool = False, cell_head=False, norm: bool = False, zemb: bool = False,
-                 energy_head: bool = False, e_coupling: bool = False):
+                 energy_head: bool = False, e_coupling: bool = False, vnorm: bool = True, d_gate: bool = False):
         super().__init__()
+        # vnorm: with norm, also RMS-normalise the vectors per atom (False = scalar LayerNorm only).
+        # d_gate: output d_i = Linear(v_i) * exp(g(s_i)), a per-atom invariant magnitude gate (g starts at 0).
+        self.vnorm = vnorm
+        self.d_gate = mlp(hidden, hidden, 1) if d_gate else None
+        if d_gate:
+            nn.init.zeros_(self.d_gate[-1].weight); nn.init.zeros_(self.d_gate[-1].bias)
         # cell_head: True = 3 invariant c-vector components (planar); "tensor" = equivariant 3x3 T with
         #   relaxed cell = cell0 @ (I + T) (bulk benchmarks): node term sum_c w_c(s) v_c (x) U v_c, edge term
         #   phi_ij u_ij (x) u_ij, isotropic a(s) I and b(s) * initial stress (when data.stress0 exists).
@@ -193,8 +199,11 @@ class PaiNNDisplacement(nn.Module):
             s, v = layer(s, v, nb, ctr, u, data.edge_attr)
             if self.norm:
                 s = self.ln_s[i](s)
-                v = v / torch.sqrt((v ** 2).sum(1, keepdim=True).mean(-1, keepdim=True) + 1e-6) * self.g_v[i]
+                if self.vnorm:
+                    v = v / torch.sqrt((v ** 2).sum(1, keepdim=True).mean(-1, keepdim=True) + 1e-6) * self.g_v[i]
         d = self.out(v).squeeze(-1)
+        if self.d_gate is not None:
+            d = d * torch.exp(self.d_gate(s).clamp(-5.0, 5.0))
         if self.e_out is not None:
             e = self.e_out(s).squeeze(-1)
             if self.e_a is not None:

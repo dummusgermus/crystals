@@ -1,0 +1,72 @@
+{
+ "variants": {
+  "base": [
+   "runs_full",
+   "dfrecipe_genv1_vac_pl_s0"
+  ],
+  "own": [
+   "runs_feat",
+   "vac_pl_abl-own_s0"
+  ],
+  "partner": [
+   "runs_feat",
+   "vac_pl_abl-partner_s0"
+  ],
+  "role": [
+   "runs_feat",
+   "vac_pl_abl-role_s0"
+  ],
+  "bondchem": [
+   "runs_feat",
+   "vac_pl_abl-bondchem_s0"
+  ],
+  "pe0": [
+   "runs_feat",
+   "vac_pl_abl-pe0_s0"
+  ],
+  "force": [
+   "runs_feat",
+   "vac_pl_abl-force_s0"
+  ],
+  "defect": [
+   "runs_feat",
+   "vac_pl_abl-defect_s0"
+  ],
+  "cyc": [
+   "runs_feat",
+   "vac_pl_abl-cyc_s0"
+  ],
+  "chem": [
+   "runs_feat",
+   "vac_pl_abl-chem_s0"
+  ],
+  "local": [
+   "runs_feat",
+   "vac_pl_abl-local_s0"
+  ],
+  "struct": [
+   "runs_feat",
+   "vac_pl_abl-struct_s0"
+  ],
+  "all": [
+   "runs_feat",
+   "vac_pl_abl-all_s0"
+  ]
+ },
+ "labels": {
+  "base": "full model",
+  "own": "without own",
+  "partner": "without partner",
+  "role": "without role",
+  "bondchem": "without bondchem",
+  "pe0": "without pe0",
+  "force": "without force",
+  "defect": "without defect",
+  "cyc": "without cyc",
+  "chem": "without chem",
+  "local": "without local",
+  "struct": "without struct",
+  "all": "without all"
+ },
+ "title": "Feature importance: leave-group-out"
+}

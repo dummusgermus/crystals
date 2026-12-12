@@ -19,7 +19,8 @@ graph   domain, folder, element_a/b, defect key or stacking sequence, cell0,
         a, b, c vectors), dE_total, unstable flag, n_full
 
 Point defects: nodes = atoms within R_NODE of the defect (the full 3000-atom cell
-is used for shells and cycles). Vacancies are skipped (as in the PE pipeline).
+is used for shells and cycles). Vacancies are skipped (as in the PE pipeline) unless --vac / --vac-only:
+then dvec / dist are relative to the empty site and no atom is flagged is_defect.
 
     python displacement/build_superset.py point|planar [--limit N]
 """
@@ -214,6 +215,27 @@ def read_data_types(path):
 
 
 FULL = False
+VAC = False  # --vac: also build the vacancy cells (<id>-<from>--1-<site>); default off (as the PE pipeline)
+
+
+def vacancy_site(folder_path, u):
+    """Position of the removed atom: the basefile.data site with no atom of the unrelaxed vacancy cell nearby.
+    (Geometric, because LAMMPS renumbers the ids after delete_atoms in the team data.)"""
+    from scipy.spatial import cKDTree
+    lines = open(os.path.join(folder_path, "basefile.data")).read().splitlines()
+    i = next(k for k, l in enumerate(lines) if l.startswith("Atoms"))
+    rows = []
+    for l in lines[i + 2:]:
+        if not l.split():
+            break  # end of the Atoms section (Velocities may follow)
+        rows.append([float(v) for v in l.split()[2:5]])
+    base = np.array(rows)
+    inv = np.linalg.inv(u["cell"])
+    fb = (base @ inv) % 1.0; fu = (u["pos"] @ inv) % 1.0  # absolute coordinates (same frame; box origins differ)
+    d, _ = cKDTree(fu % 1.0, boxsize=1.0 + 1e-12).query(fb % 1.0)
+    k = int(np.argmax(d)); dd = np.sort(d)
+    assert len(base) == len(u["ids"]) + 1 and dd[-1] > 20 * max(dd[-2], 1e-4), f"vacancy site ambiguous: {folder_path}"
+    return base[k]
 
 
 def build_point_one(f):
@@ -227,12 +249,18 @@ def build_point_one(f):
     types = np.array([tmap[int(i)] for i in u["ids"]])
     cell = u["cell"]; inv = np.linalg.inv(cell)
     d = r["pos"] - u["pos"]; fr = d @ inv; d = (fr - np.round(fr)) @ cell
-    i0 = int(np.where(u["ids"] == did)[0][0])
-    fr = (u["pos"] - u["pos"][i0]) @ inv; rel = (fr - np.round(fr)) @ cell
+    vac = "--1-" in key  # <id>-<from>--1-<site>
+    if vac:
+        site = vacancy_site(os.path.dirname(f), u); i0 = None
+    else:
+        i0 = int(np.where(u["ids"] == did)[0][0]); site = u["pos"][i0]
+    fr = (u["pos"] - site) @ inv; rel = (fr - np.round(fr)) @ cell
     dist = np.linalg.norm(rel, axis=1)
     nodes = np.flatnonzero(dist <= (np.inf if FULL else R_NODE_POINT))
     nodes = nodes[np.argsort(dist[nodes], kind="stable")]  # defect first
-    is_def = np.zeros(len(types)); is_def[i0] = 1.0
+    is_def = np.zeros(len(types))
+    if i0 is not None:
+        is_def[i0] = 1.0  # vacancy: no defect atom; dvec / dist are relative to the empty site
     far = np.linalg.norm(d, axis=1)[dist > 12]
     meta = dict(domain="point", folder=folder, element_a=a, element_b=b, defect_key=key,
                 dE_total=float(r["pe"].sum() - u["pe"].sum()), n_full=len(types),
@@ -251,7 +279,7 @@ def point_files():
     root = os.environ.get("DISP_SIM_ROOT", ROOT)  # generated data: displacement/gen/point_gen.py output dir
     for f in sorted(glob.glob(os.path.join(root, "SIMULATIONS", "C15_*", "unrelaxed_*.dump"))):
         folder = os.path.basename(os.path.dirname(f))
-        if folder.endswith("_MIN") or "--1-" in os.path.basename(f):
+        if folder.endswith("_MIN") or ("--1-" in os.path.basename(f) and not VAC):
             continue
         if set(folder.split("_", 1)[1].split("-")) & EXCLUDED:
             continue
@@ -321,12 +349,16 @@ def main():
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--workers", type=int, default=32)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--vac", action="store_true", help="point: include the vacancy cells")
+    ap.add_argument("--vac-only", action="store_true", help="point: only the vacancy cells")
     ap.add_argument("--full", action="store_true", help="point: all atoms of the periodic cell, shells <= 4, no cycles")
     a = ap.parse_args()
-    global FULL
-    FULL = a.full
+    global FULL, VAC
+    FULL = a.full; VAC = a.vac or a.vac_only
     if a.domain == "point":
         items, fn = point_files(), build_point_one
+        if a.vac_only:
+            items = [f for f in items if "--1-" in os.path.basename(f)]
     else:
         items, fn = planar_folders(), build_planar_one
     if a.limit:

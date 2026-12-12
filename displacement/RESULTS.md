@@ -371,7 +371,7 @@ Findings:
 - **Same energy within 1 meV, different but equivalent displacement patterns:** Np-Os and Ca-Ir 8a antisites, 3 Pr-Ru cells (ΔE ≈ −9 eV, global reconstructions) and the Nb-Co vacancy. They are not errors, but their displacement labels are ambiguous.
 - **Generator change:** `gen/point_pilot.py` now nudges by default (`--rattle 0.02`). For production data the plan is to relax 2 seeds and keep the lower-energy one, which costs about 2× compute (~160 s per 3000-atom cell). The pilot setting is `--rattle 0`.
 
-## Data generation at scale: gen_v1 (job 5523579, running)
+## Data generation at scale: gen_v1 (jobs 5523579, 5542084, 5582972; done 28.11)
 
 `gen/point_gen.py` follows the team's point-defect recipe:
 - **Bulk:** 24-atom C15 cell relaxed with GRACE, cell lengths free. The 3000-atom supercell is their MgCu2 template with the same atom ids, at our lattice constant.
@@ -387,6 +387,96 @@ Findings:
 - displacements within 0.2% (8.9 Å region; max atom difference 0.15 mÅ), after the rattle was made zero-mean. A non-zero-mean rattle shifted the whole cell by 0.6 mÅ.
 - **Cost:** about 13 min per compound on one GPU, so the full run takes about 12 h on 12 GPUs.
 
+**Run (done 28.11.2026):**
+- 593/593 compounds, 0 errors, about 834 GPU-h (median 26 min per compound; non-converging compounds up to 8 h).
+- The last 50 compounds were rebalanced onto 12 GPUs through a shared work queue (`point_gen.py --queue`, atomic claim directories).
+- 610 of 4744 relaxation runs did not converge (fmax 1e-4 within 3000 steps).
+
+**Dataset** (`build_superset.py point` with `DISP_SIM_ROOT`; on a compute node, `gen/run_build_gen.slurm`, about 15 min):
+- `data/superset_point_gen_v1.pt`: 1779 graphs.
+- The builder flags 555 as unstable (31%; team data 10%). This flag catches 523 of the 524 cells with ΔE < −5 eV, i.e. global rearrangements: about 46% of the new compounds rearrange around at least one antisite.
+- `data/superset_point_gen_v1_qc.pt` drops 125 cells with no converged seed, leaving 1654 graphs, 1224 of them stable (team: 585).
+- Split by compound (rng 0): 80% go to `_train.pt` (1321 graphs), 20% (119 compounds) to `_test.pt` (357 graphs, no QC filter; metrics use stable cells).
+
+**Production ensemble on the new compounds** (`gen/score_gen.py`, `gen_data/score_gen_v1.md`; stable antisite cells, r over 8.9 Å, ΔE vs full-cell totals):
+
+| | n | r_disp | ΔE median rel. err |
+|---|---|---|---|
+| team compounds in production training | 330 | 0.008 | 2.3% |
+| team compounds held out by production | 38 | 0.065 | 5.8% |
+| gen_v1, 593 unseen compounds | 631 | **0.415** | **26.4%** |
+
+- **About 6× worse on the new chemistries.**
+- **It is not a label or scoring artefact:**
+  - the same code reproduces the known held-out numbers;
+  - the uniform drift of the labels is 0.2% of the RMS displacement;
+  - the pilot/smoke tests showed the generator reproduces team labels to 0.2%.
+- **Symmetry breaking explains only part of the gap.**
+  - Off-centred defect atoms (> 0.02 Å): 15% of the generated cells vs 6% of the team cells.
+  - These cells score r 0.84; cells whose defect atom stays on its site still score 0.37.
+- **Shape of the error:**
+  - The predicted direction is mostly right: global cosine median 0.95.
+  - The magnitude is wrong: |pred|/|true| 10–90% range is 0.44–1.19 (team held-out: 0.90–1.06).
+  - The error is spread over all elements and is somewhat higher for B elements that are rare in the team data (Ag, Re, Si: 1 team compound each).
+- **Conclusion:** the team's 237 compounds cover the chemistry too narrowly for the model to transfer. This is what the generated data is for.
+**Retrain with generated data** (job 5586914, `runs_gen`, `tasks_gen.txt`, `train_disp.py --point-extra data/superset_point_gen_v1_train.pt`; `gen/compare_gen.py` → `gen_data/compare_gen.md`, `plots/report/fig8_gen_data`):
+- **Setup:**
+  - production recipe, 3 union splits × 2 seeds, paired with the team-only `runs_unified` runs;
+  - the team val/test compounds are unchanged; 80% of the generated compounds go to training only;
+  - 119 generated compounds are held out and scored with `gen/score_models.sh`.
+
+| metric | team-only | team + gen | paired diff | runs better |
+|---|---|---|---|---|
+| team test: point r_disp | 0.139 ± 0.043 | 0.137 ± 0.022 | −0.003 ± 0.028 | 2/6 |
+| team test: planar r_disp | 0.143 ± 0.005 | 0.139 ± 0.006 | −0.004 ± 0.002 | 6/6 |
+| team test: mixed r_disp | 0.202 ± 0.013 | 0.197 ± 0.016 | −0.005 ± 0.010 | 4/6 |
+| team test: point ΔE rel. | 0.060 ± 0.007 | 0.052 ± 0.007 | −0.009 ± 0.007 | 5/6 |
+| team test: planar ΔE rel. | 0.097 ± 0.023 | 0.105 ± 0.025 | +0.008 ± 0.014 | 2/6 |
+| team test: mixed ΔE rel. | 0.071 ± 0.014 | 0.069 ± 0.012 | −0.003 ± 0.006 | 5/6 |
+| **held-out generated compounds: point r_disp** | 0.453 ± 0.022 | **0.171 ± 0.007** | **−0.282** | 6/6 |
+| **held-out generated compounds: point ΔE rel.** | 28.9% ± 3.7 | **9.7% ± 0.6** | **−19.2 pp** | 6/6 |
+
+- The production ensemble scores r_disp 0.356 and ΔE 25.6% on the same 121 held-out stable cells.
+- **New chemistries:** the gap mostly closes. r_disp falls from 0.45 to 0.17 and ΔE error from 29% to 10%. That is still about 1.3× the error on team test compounds; the remainder includes the symmetry-broken cells.
+- **Team test compounds:** nothing gets worse beyond noise.
+  - Point ΔE improves by 0.9 pp (5/6 runs); planar and mixed positions improve slightly.
+  - Planar ΔE moves +0.8 ± 1.4 pp (2/6 runs better), which is within noise.
+- **Caveat:** the held-out generated compounds come from the same generator and selection as the training ones, so this measures in-distribution transfer to new element pairs, not to new structure types.
+- **Recommendation:** train the next production model on team + all generated data (QC set). This needs approval, because production checkpoints are not retrained without it.
+
+**Production retrained on team + all generated data (job 5588026, `runs_final_gen`, W&B group disp-final-gen; installed 28.11).**
+- Same 4-member recipe (`--final`, 90/10 compound split; generated QC antisite data, all 593 compounds, in training only). The old ensemble is kept in `production_pre_gen/`.
+- Team validation set (identical in both; 4-member ensemble):
+
+| | point r_disp | planar r_disp | mixed r_disp | point ΔE rel. | planar ΔE rel. | mixed ΔE rel. |
+|---|---|---|---|---|---|---|
+| previous production | 0.065 | 0.110 | 0.157 | 3.2% | 5.6% | 4.9% |
+| **new production** | 0.063 | **0.089** | 0.153 | **2.2%** | 6.8% | 5.0% |
+
+- Nothing gets worse beyond the seed noise of the 2 PaiNN energy members (planar ΔE +1.2 pp; single members −0.5 / +1.2 pp).
+- The new production has no generated holdout: all generated compounds are in its training. The transfer gain is the paired `runs_gen` result above (r_disp 0.45 → 0.17, ΔE 29% → 10% on unseen generated compounds). As a sanity check it fits the 119 former held-out compounds at r_disp 0.015 / ΔE 4.4%.
+
+## Leave-one-element-out (job 5588089, `runs_loeo`, `train_disp.py --holdout-element X`; `gen/loeo_analysis.py` → `gen_data/loeo.md`, `plots/report/fig9_loeo`)
+- **Question:** how much harder is a compound whose *element* was never seen than one whose *element pair* was never seen?
+- **Setup:**
+  - 6 elements (La, Ca, Zr, Mg, Fe, Pt); every compound containing X (team and generated, all three domains) is test, the rest 70/15 train/val; training data team + generated antisites; seed 0.
+  - Same structures compared with the element-seen reference: `runs_gen` seed 0 with the compound in a random-split test set, or among the 119 held-out generated compounds.
+  - Matched n per element is small for point defects (6–22), larger for planar / mixed (16–70). Single seed: treat single cells as indicative.
+
+| element | point r: seen → unseen | planar r | mixed r | point ΔE | planar ΔE | mixed ΔE |
+|---|---|---|---|---|---|---|
+| Ca | 0.16 → 0.16 | – | – | 4.3 → 6.7% | – | – |
+| La | 0.15 → 0.15 | 0.12 → 0.12 | 0.22 → 0.20 | 4.5 → 3.6% | 15.8 → 7.0% | 9.5 → 6.8% |
+| Zr | 0.18 → 0.16 | 0.16 → 0.19 | 0.20 → 0.26 | 10.6 → 13.5% | 22.4 → 18.6% | 9.5 → 14.5% |
+| Fe | 0.14 → 0.31 | 0.16 → 0.32 | 0.23 → 0.36 | 7.8 → 14.9% | 18.7 → 26.7% | 13.8 → 19.0% |
+| Pt | 0.06 → 0.18 | 0.07 → 0.41 | 0.37 → 0.36 | 2.6 → 10.3% | 5.0 → 14.6% | 4.4 → 13.6% |
+| Mg | 0.08 → 0.49 | 0.11 → 0.62 | 0.17 → 0.55 | 5.4 → 36.7% | 21.0 → 32.3% | 2.6 → 23.5% |
+| **median of elements** | 0.14 → 0.17 | 0.12 → 0.32 | 0.22 → 0.36 | 4.9 → 11.9% | 18.7 → 18.6% | 9.5 → 14.5% |
+
+- **It depends on the element.** La, Ca and Zr transfer with no loss: presumably because chemically similar elements are in training (other lanthanides for La; Sr / Y / Hf-like neighbours for Ca and Zr; not tested directly). Fe, Pt and Mg do not: positions 2–6× worse, energy 2–7× worse. Mg is the worst (r 0.5–0.6 in every domain).
+- **Consequence:** an element outside the training set is not reliably predicted. Elements with few chemical neighbours in the data need their own generated compounds before production use. The 11 elements we cannot encode yet (Ga, Cd, Sb, Hg, ...) would be worse still.
+- **Caveat:** the LOEO model also has a few % less training data. Single seed, small n for point defects.
+
 ## Energy: deployed CGCNN / Graph Transformer vs unified PaiNN (job 5548969, `energy_compare/`)
 The deployed energy models (MODEL_OPTIMISATION_SUMMARY.md) predict the same quantity as the PaiNN energy head: the per-atom residual pe_relaxed − pe_unrelaxed, which sums to ΔE. Retrained with their deployed recipe (delivery_global_v2, 2000 epochs) on our 3 union compound splits × 2 seeds (`energy_compare/train_gnn_split.py`), scored with the PaiNN on identical stable test structures and full-cell labels (point: exact LAMMPS ΔE) by `energy_compare/compare.py` (`energy_compare/results.md`, `plots/report/fig7_energy_vs_gnn`).
 
@@ -399,3 +489,76 @@ The deployed energy models (MODEL_OPTIMISATION_SUMMARY.md) predict the same quan
 - PaiNN is 2.5–3× better on both domains, with a much smaller spread across splits.
 - The deployed models' own numbers (point 11–12%, planar 5.6–6.6%) come from their delivery split, which holds out 10% of the structures *within* each defect configuration, so the test compounds are seen in training. On unseen compounds their planar error is about 4× higher.
 - The residual target is not the difference: both use it. The gain comes from the equivariant backbone with GRACE force inputs, multi-task training with positions, and the harmonic term −½ΣF0·d.
+
+## Vacancies and generated planar faults in training (jobs 5588582, 5593154, `runs_full`; `gen/compare_full.py` → `gen_data/compare_full.md`, `plots/report/fig10_data_types`)
+- **Data added:**
+  - Vacancy cells: team (430 graphs; `build_superset.py --vac`, the vacant site found geometrically because LAMMPS renumbered the ids) and generated (1077 after QC, 861 train). Team vacancies follow their compounds' split; generated ones are train-only.
+  - Generated planar faults: the 10 team stacking sequences for every new compound (the team cells are one template scaled by the lattice constant), relaxed with the validated GRACE protocol. 5930 cells, all converged, 5% unstable (team 3%); heavier ΔE tail than the team's (q10 −0.80 vs −0.16 eV). 4740 train, 1190 test (the 119 held-out compounds).
+- **Setup:** production recipe, 3 union splits × 2 seeds, paired against `runs_gen` (team + generated antisites). Energy here against view-sum labels, so new-compound antisite ΔE reads 7.5% instead of the 9.7% full-cell figure above.
+
+| set | metric | base | +vac | +vac +planar | +vac − base (runs better) | +planar − +vac (runs better) |
+|---|---|---|---|---|---|---|
+| team antisites | r_disp | 0.137 | 0.126 | 0.128 | −0.011 (6/6) | +0.003 (2/6) |
+| team antisites | ΔE rel. | 5.2% | 5.2% | 6.0% | +0.1 pp (2/6) | +0.7 pp (1/6) |
+| team vacancies | r_disp | 0.473 | 0.139 | 0.140 | −0.335 (6/6) | +0.001 (3/6) |
+| team vacancies | ΔE rel. | 50.4% | 7.9% | 8.7% | −42.5 pp (6/6) | +0.8 pp (2/6) |
+| team planar | r_disp | 0.139 | 0.132 | 0.117 | −0.007 (6/6) | −0.015 (6/6) |
+| team planar | ΔE rel. | 10.5% | 8.7% | 8.5% | −1.8 pp (5/6) | −0.1 pp (4/6) |
+| team mixed | r_disp | 0.197 | 0.193 | 0.193 | −0.004 (4/6) | +0.001 (2/6) |
+| team mixed | ΔE rel. | 6.9% | 6.5% | 6.5% | −0.4 pp (5/6) | −0.0 pp (2/6) |
+| new compounds: antisites | r_disp | 0.171 | 0.165 | 0.174 | −0.006 (6/6) | +0.009 (2/6) |
+| new compounds: antisites | ΔE rel. | 7.5% | 6.9% | 7.8% | −0.6 pp (4/6) | +0.9 pp (1/6) |
+| new compounds: vacancies | r_disp | 0.518 | 0.166 | 0.168 | −0.351 (6/6) | +0.001 (3/6) |
+| new compounds: vacancies | ΔE rel. | 72.2% | 10.5% | 11.5% | −61.7 pp (6/6) | +1.1 pp (3/6) |
+| **new compounds: planar** | r_disp | 0.430 | 0.434 | **0.186** | +0.004 (2/6) | **−0.248 (6/6)** |
+| **new compounds: planar** | ΔE rel. | 31.9% | 30.0% | **10.9%** | −2.0 pp (6/6) | **−19.0 pp (6/6)** |
+
+- **Vacancies:** the model without vacancy training cannot do them (r_disp ≈ 0.5, ΔE 50–70%). With them: 0.14 / 8% on team compounds, 0.17 / 11% on new compounds. Adding them also helps everything else slightly (team antisites −0.011 r_disp, 6/6).
+- **Generated planar faults:** planar faults of new compounds go from 0.43 / 32% to 0.19 / 11% (6/6), the same pattern as for antisites. Team planar positions also improve (0.132 → 0.117, 6/6).
+- **Cost:** with the generated planar data, point-defect energies get slightly worse: antisite ΔE +0.7 pp (team) / +0.9 pp (new), vacancy ΔE +0.8 / +1.1 pp, mostly 1–3/6 runs better. That is small next to the gains, but consistent. Probably the planar cells now dominate the energy loss (4740 extra planar vs ~2200 point cells); weighting the domains could recover it.
+- **Recommendation:** the next production model should train on everything (+vac +planar). Not yet retrained (needs approval).
+
+## Failure analysis (`failure/collect.py`, `failure/analyze.py` → `failure/FINDINGS.md`, `failure/REPORT.md`, `plots/failure/F1–F8`)
+- 3305 held-out moving structures (team test splits + 119 held-out generated compounds), production recipe with vacancies and generated planar faults, 2-seed ensemble per split, unstable cells included.
+- Fail = r_disp > 0.3 or unstable. Failure rate: team 28%, new compounds 42%.
+- **Causes:**
+  - **Unstable cells.** The model predicts a local relaxation (0.18 Å) where the cell rearranges (1.25 Å). 17–18% of team point cells, ~48% of new-compound point cells.
+  - **Relaxations above ~0.2 Å.** 53–96% fail; planar and mixed are under-predicted by up to 2.5×, and planar ΔE > 1 eV comes out 30–40% low.
+  - **Compound-specific.** The compound explains 65–83% of the log-error variance. Stable cells of compounds with unstable cells fail 45% vs 19%. Simple descriptors don't predict it.
+  - **Off-centred antisites:** 96% fail (label ambiguity).
+- **Worst elements:** Sr, Cs, U, Cu, Bi, Np, Mg, Ce (A site); Cr, Os (B site).
+- **Detectable:** 2-seed disagreement flags failures with AUC 0.86. Flagging the 30% most uncertain catches 62–67% of failures.
+
+
+## Large relaxations: loss and architecture variants (jobs 5600031, 5604374, `runs_large`; `failure/compare_large.md`, `compare_large2.md`, `plots/failure/F9_large_relaxations`, `compare_large2`)
+
+Production recipe on the full data, seed 0, union splits 0–2; scored on own training compounds (split 0), team test compounds and the 119 new compounds.
+
+- **Training imbalance:** cells with max |d| ≥ 0.2 Å are 40 / 13 / 35% of point / planar / mixed cells; atoms ≥ 0.2 Å are 1.8 / 6.6 / 2.4%.
+- **L1 under-fits on training compounds** (0.5–1 Å: 85 / 60 / 59% fail).
+- **MSE fixes the fit** (planar 60 → 7%), but not unseen compounds: team planar ≥ 0.2 Å still 100% fail, new-compound planar 0.5–1 Å 97 → 91%. Median r_disp gets 20–25% worse.
+- **Magnitude weighting** (`--w-mag`): neutral.
+- **Magnitude gate** (`--d-gate`): neutral; team point large-relaxation fail 21.6 → 18.5%.
+- **Gate + no vector norm** (`--d-gate --no-vnorm`):
+  - Better median r_disp on 3/3 splits: team planar 0.118 → 0.107, team mixed 0.195 → 0.179, new point 0.174 → 0.161, new planar 0.182 → 0.170.
+  - Planar ΔE: 8.9 → 7.5% (team), 11.2 → 10.2% (new).
+  - But it predicts 0.5–1 Å planar relaxations at 0.1–0.2× their size.
+- **Weight decay 1e-3:** neutral.
+- **Conclusion:** generalisation gap. Not fixable by the loss or these architecture changes.
+
+## Hybrid: GRACE warm start from the model prediction (job 5610569; `failure/warm_*.py` → `failure/warm/REPORT.md`, `plots/failure/F10_warm_start`)
+
+Setup:
+- 1190 planar cells of the 119 unseen compounds; the split-0 model (L1, seed 0) predicts.
+- GRACE runs from unrelaxed + predicted positions with the label protocol.
+
+Results:
+- **Same minimum:** 81% overall; 95% when the model is right (r ≤ 0.3); 56% when it fails.
+- **Steps:**
+  - Median per cell: 66 → 46.
+  - Model right: total ×0.80.
+  - Model fails: total ×1.02; 49 cells needed more than 3× the steps.
+- **Energy recovered at the start:** 90–97% of the relaxation energy below 0.2 Å; 46% at 0.2–0.5 Å; 10% at 0.5–1 Å.
+- **Lower minimum than the label:** 117 cells from 33 compounds end lower, median 19 meV/atom.
+  - 69 of these are small-relaxation cells: 42 meV/atom lower, with atoms 0.5 Å away from the label positions.
+  - The label runs from the symmetric starting cell stopped in metastable structures.

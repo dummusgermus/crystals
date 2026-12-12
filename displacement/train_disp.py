@@ -51,6 +51,42 @@ BENCH_DIR = os.path.join(HERE, "bench_data", "views")
 
 
 POINT_EXACT = False  # --e-exact: point labels from data/superset_point_exact.pt (exact LAMMPS totals)
+EXTRA = {"point": "", "planar": ""}  # --point-extra / --planar-extra: comma-separated extra supersets
+EXTRA_KEYS: set = set()  # compounds of the extra files (those outside the split keys are training-only)
+HOLDOUT_EL = ""  # --holdout-element: every compound containing this element is test; the rest split train/val
+# --ablate: feature groups set to 0 before input standardisation (constant column = no information).
+# Layout of the unified joint PaiNN recipe (feat=base+cyc+force, encoding pair_props_edge, no domflag):
+#   x:    0-10 own-element descriptors | 11-21 partner descriptors | 22-23 A/B role | 24 initial PE |
+#         25-28 point/fault defect flag + distance | 29-30 cycle counts | 31 |F0|
+#   edge: 0 distance | 1 same type | 2-3 point/fault defect edge | 4-5 F0.u | 6 d/(r_i+r_j) | 7 |EN_i-EN_j| | 8+ RBF
+#   force: also zeroes the force vectors (vector-feature init of eqvF and the harmonic energy term)
+ABLATE = {"own": ([range(0, 11)], []), "partner": ([range(11, 22)], []), "role": ([range(22, 24)], [[1]]),
+          "pe0": ([[24]], []), "defect": ([range(25, 29)], [range(2, 4)]), "cyc": ([range(29, 31)], []),
+          "force": ([[31]], [range(4, 6)]), "bondchem": ([], [range(6, 8)])}
+ABLATE_SETS = {"chem": "own+partner+role+bondchem", "local": "pe0+force", "struct": "defect+cyc",
+               "all": "own+partner+role+pe0+defect+cyc+force+bondchem"}
+
+
+def ablate(ds, what):
+    groups = set()
+    for w in what.split("+"):
+        groups |= set(ABLATE_SETS.get(w, w).split("+"))
+    bad = groups - set(ABLATE)
+    if bad:
+        raise SystemExit(f"--ablate: unknown groups {bad}")
+    xi = sorted({i for g in groups for r in ABLATE[g][0] for i in r})
+    ei = sorted({i for g in groups for r in ABLATE[g][1] for i in r})
+    for g in ds:
+        assert g.x.shape[1] == 32 and g.edge_attr.shape[1] >= 8, (g.x.shape, g.edge_attr.shape)
+        g.x = g.x.clone(); g.x[:, xi] = 0.0
+        g.edge_attr = g.edge_attr.clone(); g.edge_attr[:, ei] = 0.0
+        if "force" in groups:
+            g.force0 = torch.zeros_like(g.force0)
+    print(f"ablate {sorted(groups)}: x cols {xi}, edge cols {ei}{', force vectors' if 'force' in groups else ''}", flush=True)
+    return ds
+
+
+W_MAG = dict(alpha=0.0, d0=0.1, cap=10.0)  # --w-mag: magnitude weighting of the position loss (joint models)
 MIXED = "off"  # --mixed: off | eval (mixed cells in val/test only) | train (also in training); dom = 2
 
 
@@ -70,7 +106,12 @@ def load_views(domain, spec):
     if domain not in _SUPERSET:
         ddir = os.environ.get("DISP_DATA_DIR", os.path.join(HERE, "data"))
         _SUPERSET[domain] = torch.load(os.path.join(ddir, superset_file(domain)), weights_only=False)
-    return [make_view(g, spec) for g in _SUPERSET[domain]]
+    out = [make_view(g, spec) for g in _SUPERSET[domain]]
+    for f in filter(None, EXTRA.get(domain, "").split(",")):  # extra data (generated compounds, vacancy cells)
+        extra = torch.load(f, weights_only=False)
+        EXTRA_KEYS.update(f"{g.element_a}-{g.element_b}" for g in extra)
+        out += [make_view(g, spec) for g in extra]
+    return out
 
 
 def superset_file(domain):
@@ -95,10 +136,20 @@ def split_by_compound(ds, seed, frac=(0.7, 0.15), keys=None):
         for i, g in enumerate(ds):
             idx[int(g.split)].append(i)
         return idx
-    keys = sorted(keys or {f"{g.element_a}-{g.element_b}" for g in ds})
-    rng = np.random.default_rng(1000 + seed); rng.shuffle(keys)
-    n1 = int(round(frac[0] * len(keys))); n2 = n1 + int(round(frac[1] * len(keys)))
-    part = {k: (0 if i < n1 else 1 if i < n2 else 2) for i, k in enumerate(keys)}
+    keys = sorted(keys or {f"{g.element_a}-{g.element_b}" for g in ds} - EXTRA_KEYS)
+    only = EXTRA_KEYS - set(keys)  # extra compounds outside the split: training only (holdout element: test)
+    has_el = lambda k: HOLDOUT_EL in k.split("-")  # noqa: E731
+    if HOLDOUT_EL:  # leave-one-element-out: test = all compounds with the element; train/val split of the rest
+        rest = [k for k in keys if not has_el(k)]
+        rng = np.random.default_rng(1000 + seed); rng.shuffle(rest)
+        n1 = int(round(frac[0] / (frac[0] + frac[1]) * len(rest)))
+        part = {k: (0 if i < n1 else 1) for i, k in enumerate(rest)}
+        part.update({k: 2 for k in keys if has_el(k)})
+    else:
+        rng = np.random.default_rng(1000 + seed); rng.shuffle(keys)
+        n1 = int(round(frac[0] * len(keys))); n2 = n1 + int(round(frac[1] * len(keys)))
+        part = {k: (0 if i < n1 else 1 if i < n2 else 2) for i, k in enumerate(keys)}
+    part.update({k: (2 if HOLDOUT_EL and has_el(k) else 0) for k in only})
     idx = [[], [], []]
     for i, g in enumerate(ds):
         idx[part[f"{g.element_a}-{g.element_b}"]].append(i)
@@ -243,10 +294,32 @@ def atom_energy(model, b, d, e_harm, detach):
     return e
 
 
+def atom_loss(pred, y, kind):
+    """Per-atom loss terms of loss_fn (mean over atoms = loss_fn)."""
+    if kind == "mse":
+        return ((pred - y) ** 2).sum(-1)
+    if kind == "huber":
+        return F.smooth_l1_loss(pred, y, beta=1.0, reduction="none").sum(-1)
+    return (pred - y).norm(dim=-1)
+
+
 def joint_loss(d, b, kind, balance):
     """Position loss; balance = mean of the point and the planar loss (planar cells have ~12 atoms, point
-    clusters hundreds, so a plain atom mean is dominated by point defects)."""
+    clusters hundreds, so a plain atom mean is dominated by point defects).
+    W_MAG (--w-mag alpha): each structure weighted by clamp(max|d_true| / d0, 1, cap)^alpha (weighted atom mean),
+    so cells with large relaxations count more."""
     m = b.loss_mask
+    if W_MAG["alpha"] > 0:
+        yn = b.y.norm(dim=-1).masked_fill(~m, 0.0)
+        gmax = scatter(yn, b.batch, 0, dim_size=b.num_graphs, reduce="max")
+        w = ((gmax / W_MAG["d0"]).clamp(1.0, W_MAG["cap"]) ** W_MAG["alpha"])[b.batch]
+        la = atom_loss(d, b.ys, kind)
+        wl = lambda s: (la[s] * w[s]).sum() / w[s].sum()  # noqa: E731
+        if not balance:
+            return wl(m)
+        nd = b.dom[b.batch]
+        parts = [wl(m & (nd == k)) for k in (0, 1, 2) if bool((m & (nd == k)).any())]
+        return sum(parts) / len(parts)
     if not balance:
         return loss_fn(d[m], b.ys[m], kind)
     nd = b.dom[b.batch]
@@ -355,6 +428,12 @@ def main():
     ap.add_argument("--head", default="eqv", choices=["eqv", "eqvF", "direct"])
     ap.add_argument("--head-force", action="store_true", help="give F0.u projections to the head MLP")
     ap.add_argument("--loss", default="mse", choices=["mse", "huber", "l1"])
+    ap.add_argument("--w-mag", type=float, default=0.0, help="joint: weight each structure by clamp(max|d|/d0, 1, cap)^alpha in the position loss; 0 = off")
+    ap.add_argument("--w-mag-d0", type=float, default=0.1, help="--w-mag reference displacement (A)")
+    ap.add_argument("--w-mag-cap", type=float, default=10.0, help="--w-mag cap of max|d|/d0")
+    ap.add_argument("--ablate", default="", help="'+'-joined feature groups to remove (zeroed): " + ", ".join(ABLATE) + "; sets: " + ", ".join(ABLATE_SETS))
+    ap.add_argument("--no-vnorm", action="store_true", help="PaiNN --norm: scalar LayerNorm only, no per-atom vector RMS norm")
+    ap.add_argument("--d-gate", action="store_true", help="PaiNN: output d = Linear(v) * exp(g(s)), invariant magnitude gate")
     ap.add_argument("--encoding", default="pair_props_edge")
     ap.add_argument("--edge-enc", default=None, help="rbf16 (CGCNN default) | raw (Transformer default)")
     ap.add_argument("--hidden", type=int, default=128)
@@ -384,6 +463,13 @@ def main():
                          "val/test only (eval) or also in training (train); split by compound like the rest")
     ap.add_argument("--e-exact", action="store_true",
                     help="point labels with exact LAMMPS energy totals + 8 far-field cells flagged (data/superset_point_exact.pt)")
+    ap.add_argument("--point-extra", default="",
+                    help="extra point-defect supersets, comma-separated (e.g. data/superset_point_gen_v1_qc.pt, "
+                         "data/superset_point_vac.pt): compounds in the team split follow it; others are training only")
+    ap.add_argument("--planar-extra", default="", help="extra planar-fault supersets, as --point-extra")
+    ap.add_argument("--holdout-element", default="",
+                    help="leave-one-element-out: test = every compound (team and --point-extra) containing this element, "
+                         "in every domain; the other team compounds are split train/val in the 70:15 ratio")
     ap.add_argument("--e-harm", action="store_true", help="energy = head + harmonic -1/2 F0 . d_pred (head learns the residual)")
     ap.add_argument("--e-harm-detach", action="store_true", help="--e-harm without energy gradients into the displacements")
     ap.add_argument("--final", action="store_true",
@@ -418,8 +504,10 @@ def main():
         a.domain, a.no_domflag = "joint", True
     if a.mixed != "off" and not a.unified:
         raise SystemExit("--mixed needs --unified")
-    global MIXED, POINT_EXACT
-    MIXED = a.mixed; POINT_EXACT = a.e_exact
+    global MIXED, POINT_EXACT, HOLDOUT_EL
+    MIXED = a.mixed; POINT_EXACT = a.e_exact; HOLDOUT_EL = a.holdout_element
+    EXTRA.update(point=a.point_extra, planar=a.planar_extra)
+    W_MAG.update(alpha=a.w_mag, d0=a.w_mag_d0, cap=a.w_mag_cap)
     if a.e_harm_detach:
         a.e_harm = True
     joint = a.domain == "joint"
@@ -466,6 +554,10 @@ def main():
         for g in ds:
             g.x = torch.cat([g.x, F.one_hot(g.dom.expand(g.num_nodes), 2).float()], -1)
     ds = encode_edges(ds, edge_enc)
+    if a.ablate:
+        if not (a.unified and joint and a.encoding == "pair_props_edge" and a.no_domflag and spec["feat"] == "base+cyc+force"):
+            raise SystemExit("--ablate: only for the unified joint recipe (pair_props_edge, --no-domflag, feat=base+cyc+force)")
+        ds = ablate(ds, a.ablate)
     tr_i, va_i, te_i = split_by_compound(ds, a.split_seed, frac=(0.9, 0.1) if a.final else (0.7, 0.15),
                                          keys=union_keys() if (union or a.final) else None)
     if a.final:
@@ -533,7 +625,8 @@ def main():
     elif a.model == "painn":  # head eqvF = vector features initialised with the initial force
         model = PaiNNDisplacement(ds[0].x.shape[1], ds[0].edge_attr.shape[1], hidden=a.hidden, num_layers=a.layers,
                                   force_init=a.head == "eqvF", cell_head="tensor" if mode == "cell" else planar,
-                                  norm=a.norm, zemb=a.zemb, energy_head=energy, e_coupling=a.e_coupling).to(device)
+                                  norm=a.norm, zemb=a.zemb, energy_head=energy, e_coupling=a.e_coupling,
+                                  vnorm=not a.no_vnorm, d_gate=a.d_gate).to(device)
     else:
         model = DisplacementModel(a.model, ds[0].x.shape[1], ds[0].edge_attr.shape[1], head=a.head, hidden=a.hidden,
                                   num_layers=a.layers, use_force_in_head=a.head_force, cell_head=planar,

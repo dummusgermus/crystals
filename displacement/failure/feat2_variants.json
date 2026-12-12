@@ -1,0 +1,37 @@
+{
+ "variants": {
+  "base": [
+   "runs_full",
+   "dfrecipe_genv1_vac_pl_s0"
+  ],
+  "keepown": [
+   "runs_feat",
+   "vac_pl_abl-keepown_s0"
+  ],
+  "keeppartner": [
+   "runs_feat",
+   "vac_pl_abl-keeppartner_s0"
+  ],
+  "keeprole": [
+   "runs_feat",
+   "vac_pl_abl-keeprole_s0"
+  ],
+  "keepbondchem": [
+   "runs_feat",
+   "vac_pl_abl-keepbondchem_s0"
+  ],
+  "chem": [
+   "runs_feat",
+   "vac_pl_abl-chem_s0"
+  ]
+ },
+ "labels": {
+  "base": "full model",
+  "keepown": "chemistry: only own",
+  "keeppartner": "chemistry: only partner",
+  "keeprole": "chemistry: only role",
+  "keepbondchem": "chemistry: only bondchem",
+  "chem": "no chemistry"
+ },
+ "title": "Chemistry: keep one group"
+}

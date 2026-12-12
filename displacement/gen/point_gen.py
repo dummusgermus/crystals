@@ -17,6 +17,7 @@ Compounds: the team's A-site (45) x B-site (28) elements, A/B atomic-radius rati
 
     python -I displacement/gen/point_gen.py list                          (GRACE venv)
     python -I displacement/gen/point_gen.py run <out dir> --part k --nparts n [--compounds A-B,...] [--limit m]
+    python -I displacement/gen/point_gen.py run <out dir> --queue q1      (N workers share the remaining list)
 """
 from __future__ import annotations
 
@@ -156,17 +157,29 @@ def main():
     ap.add_argument("what", choices=["list", "run"]); ap.add_argument("out", nargs="?")
     ap.add_argument("--part", type=int, default=0); ap.add_argument("--nparts", type=int, default=1)
     ap.add_argument("--compounds", default=""); ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--queue", default="", help="shared-queue name: all workers take the whole list (no --part split), "
+                    "claiming each compound via <out>/claims_<queue>/<compound> (load balancing)")
     a = ap.parse_args()
     cs = a.compounds.split(",") if a.compounds else candidates()
     if a.what == "list":
         print(len(cs), "candidate compounds:", " ".join(cs)); return
-    cs = cs[a.part:: a.nparts]
+    if not a.queue:
+        cs = cs[a.part:: a.nparts]
     if a.limit:
         cs = cs[: a.limit]
     calc = calculator(); t0 = time.time()
-    todo = [c for c in cs if not os.path.isfile(os.path.join(a.out, "SIMULATIONS", f"C15_{c}", "gen.json"))]
+    done = lambda c: os.path.isfile(os.path.join(a.out, "SIMULATIONS", f"C15_{c}", "gen.json"))  # noqa: E731
+    todo = [c for c in cs if not done(c)]
     print(f"part {a.part}/{a.nparts}: {len(cs)} compounds, {len(todo)} to do", flush=True)
     for k, c in enumerate(todo):
+        if a.queue:  # shared work queue: every worker gets the full list; a compound is claimed by an atomic mkdir
+            try:
+                os.makedirs(os.path.join(a.out, "claims_" + a.queue), exist_ok=True)
+                os.mkdir(os.path.join(a.out, "claims_" + a.queue, c))
+            except FileExistsError:
+                continue
+            if done(c):
+                continue
         try:
             run_compound(calc, c, a.out)
         except Exception as e:  # noqa: BLE001

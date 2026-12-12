@@ -92,6 +92,16 @@ class ElementTable:
             self.onehot_idx[z] = i
             self.radius[z] = float(self.by_z[z]["atomic_radius"])
             self.en[z] = float(self.by_z[z]["electronegativity"])
+        # extra elements (H, S; element_properties_extra.json): normalised with the SAME mean/std, so the descriptors
+        # of the original elements (and every trained model) are unchanged; not in the one-hot vocabulary
+        extra = os.path.join(os.path.dirname(path), "element_properties_extra.json")
+        if os.path.isfile(extra):
+            for v in json.load(open(extra, encoding="utf-8"))["elements"].values():
+                z = int(v["Z"])
+                if z in self.by_z:
+                    continue
+                self.desc[z] = torch.tensor((np.array([float(v[k]) for k in DESCRIPTOR_KEYS]) - mean) / std, dtype=torch.float)
+                self.radius[z] = float(v["atomic_radius"]); self.en[z] = float(v["electronegativity"])
 
     def onehot(self, z: torch.Tensor) -> torch.Tensor:
         idx = self.onehot_idx[z]
@@ -118,15 +128,23 @@ def _role_onehot(types: torch.Tensor) -> torch.Tensor:
     return torch.stack([(t == 1).float(), (t == 2).float()], dim=-1)
 
 
-def _partner_z(z: torch.Tensor) -> torch.Tensor:
-    """Atomic number of the other species in the (binary) cell."""
+def _partner_z(z: torch.Tensor, types: torch.Tensor = None) -> torch.Tensor:
+    """Atomic number of the other species in the (binary) cell. Ternary cells (a substituent X on an A or B site,
+    types = SITE types 1/2): partner = the majority element of the other sublattice, for host atoms and X alike."""
     species = sorted(set(z.tolist()))
     if len(species) == 1:
         return z.clone()
-    if len(species) != 2:
+    if len(species) == 2:
+        a, b = species
+        return torch.where(z == a, torch.full_like(z, b), torch.full_like(z, a))
+    if types is None:
         raise ValueError(f"Expected binary cell, got species {species}")
-    a, b = species
-    return torch.where(z == a, torch.full_like(z, b), torch.full_like(z, a))
+    t = types.round().long()
+    host = {}
+    for k in (1, 2):
+        zz = z[t == k]
+        host[k] = int(torch.mode(zz).values) if len(zz) else int(z[0])
+    return torch.where(t == 1, torch.full_like(z, host[2]), torch.full_like(z, host[1]))
 
 
 def encode_graph(data, encoding: str):
@@ -154,7 +172,7 @@ def encode_graph(data, encoding: str):
     elif encoding == "onehot_props":
         block = torch.cat([tab.onehot(z), tab.desc[z], _role_onehot(types)], dim=-1)
     elif encoding in ("pair_props", "pair_props_edge"):
-        pz = _partner_z(z)
+        pz = _partner_z(z, types)
         block = torch.cat([tab.desc[z], tab.desc[pz], _role_onehot(types)], dim=-1)
     else:  # pragma: no cover
         raise AssertionError(encoding)

@@ -1,0 +1,5 @@
+{"source": "added 2026-12-07 for the antisite strain scan (H substituent, Pr-S compound); pymatgen-style values. Normalised with the mean/std of element_properties.json, so the existing elements' descriptors are unchanged.",
+ "elements": {
+  "H": {"Z": 1, "row": 1, "group": 1, "mendeleev_no": 103.0, "atomic_mass": 1.00794, "electronegativity": 2.20, "atomic_radius": 0.25, "molar_volume": 11.42, "melting_point": 14.01, "ionization_energy_1": 13.598434, "electron_affinity": 0.754195},
+  "S": {"Z": 16, "row": 3, "group": 16, "mendeleev_no": 94.0, "atomic_mass": 32.065, "electronegativity": 2.58, "atomic_radius": 1.00, "molar_volume": 15.53, "melting_point": 388.36, "ionization_energy_1": 10.36001, "electron_affinity": 2.0771029}
+ }}

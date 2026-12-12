@@ -13,4 +13,4 @@ set -euo pipefail
 cd /work/log1/erik.mueller/code
 export HOME=/work/log1/erik.mueller/.grace TF_CPP_MIN_LOG_LEVEL=2
 /work/log1/erik.mueller/grace-venv/bin/python -I displacement/gen/point_gen.py run displacement/gen_data/gen_v1 \
-  --part $SLURM_ARRAY_TASK_ID --nparts ${NPARTS:-12}
+  --part $SLURM_ARRAY_TASK_ID --nparts ${NPARTS:-12} ${QUEUE:+--queue $QUEUE}

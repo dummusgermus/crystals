@@ -80,6 +80,8 @@ def make_view(g, spec: dict) -> Data:
     if point and spec["rt"] > 0:
         keep = torch.ones(g.num_nodes, dtype=torch.bool) if full else g.dist <= spec["rt"] + spec["buf"] + 1e-6
         loss = g.dist <= spec["rt"] + 1e-6
+        if getattr(g, "loss_all", False):  # strain scan (648-atom full cells): every atom, far field included
+            loss = torch.ones(g.num_nodes, dtype=torch.bool)
     else:
         keep = torch.ones(g.num_nodes, dtype=torch.bool)
         loss = torch.ones(g.num_nodes, dtype=torch.bool)

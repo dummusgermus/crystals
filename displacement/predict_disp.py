@@ -43,7 +43,8 @@ def build(ck, device):
     if c["model"] == "painn":
         m = PaiNNDisplacement(ck["x_dim"], ck["e_dim"], hidden=c["hidden"], num_layers=c["layers"],
                               force_init=c["head"] == "eqvF", cell_head=True, norm=c["norm"], zemb=c["zemb"],
-                              energy_head=c.get("energy_weight", 0) > 0, e_coupling=c.get("e_coupling", False))
+                              energy_head=c.get("energy_weight", 0) > 0, e_coupling=c.get("e_coupling", False),
+                              vnorm=not c.get("no_vnorm", False), d_gate=c.get("d_gate", False))
     else:
         m = ExtRelax(c["model"], feat_dim=ck["x_dim"] if c["ext_feats"] else None, force_init=c["ext_force"],
                      hidden=c["hidden"], num_layers=c["layers"], planar=False, mode="fixed")
@@ -77,6 +78,9 @@ def views(graphs, ck):
         for v in out:
             v.x = torch.cat([v.x, torch.nn.functional.one_hot(v.dom.expand(v.num_nodes), 2).float()], -1)
     out = encode_edges(out, c["edge_enc"])
+    if c.get("ablate"):  # feature-ablation models (train_disp --ablate): the same columns zeroed as in training
+        from train_disp import ablate
+        out = ablate(out, c["ablate"])
     n = ck["norm"]
     for v in out:
         if n is not None:

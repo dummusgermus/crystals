@@ -1,0 +1,11 @@
+{
+ "domain": "point",
+ "n_graphs": 1186,
+ "n_errors": 0,
+ "errors": [],
+ "nodes_median": 594.0,
+ "edges_median": 19784.0,
+ "n_unstable": 547,
+ "r_edge": 6.0,
+ "r_node": 14.0
+}

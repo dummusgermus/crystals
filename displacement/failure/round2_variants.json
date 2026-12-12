@@ -1,0 +1,27 @@
+{
+ "variants": {
+  "base": [
+   "runs_full",
+   "dfrecipe_genv1_vac_pl_s0"
+  ],
+  "gate": [
+   "runs_large",
+   "vac_pl_gate_s0"
+  ],
+  "gatenv": [
+   "runs_large",
+   "vac_pl_gatenv_s0"
+  ],
+  "wd": [
+   "runs_large",
+   "vac_pl_wd_s0"
+  ]
+ },
+ "labels": {
+  "base": "L1 (current)",
+  "gate": "L1 + magnitude gate",
+  "gatenv": "L1 + gate, no vector norm",
+  "wd": "L1 + weight decay 1e-3"
+ },
+ "title": "Large relaxations, round 2: architecture"
+}

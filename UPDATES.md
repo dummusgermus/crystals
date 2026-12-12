@@ -2,6 +2,8 @@
 
 *Status: 12.12.2026. Only the changes we kept are listed, in the order we made them. Things we tested and dropped are left out. Details are in the linked files.*
 
+**Figures:** `update_figures/` has one or more figures per step, named by step (`A1_…`, `B7_…`, `C3_…`); see `update_figures/README.md`. Regenerate them with `.venv/bin/python update_figures/make_figures.py`.
+
 How to read the numbers:
 - **R_tot**: median relative error of a structure's total defect energy.
 - **MAE**: per-atom energy error (meV/atom).
